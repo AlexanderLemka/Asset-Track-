@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Asset Tracker</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet" />
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{background:#f0f2f5;color:#1a1a2e;font-family:'Inter',system-ui,sans-serif;min-height:100vh;}
+  ::-webkit-scrollbar{width:6px;}
+  ::-webkit-scrollbar-track{background:#e8eaf0;}
+  ::-webkit-scrollbar-thumb{background:#b0b8cc;border-radius:3px;}
+  select option{background:#fff;color:#1a1a2e;}
+  input::placeholder,textarea::placeholder{color:#a0a8bc;}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+
+const { useState, useEffect, useRef } = React;
+
+const QR_API = (value, size) => {
+  size = size || 150;
+  return 'https://api.qrserver.com/v1/create-qr-code/?size='+size+'x'+size+'&data='+encodeURIComponent(value)+'&bgcolor=ffffff&color=1a1a2e&qzone=1&format=png';
+};
+
+const STORAGE_KEY = "asset-tracker-v3-records";
+const INTERSECTIONS_KEY = "asset-tracker-v3-intersections";
+
+const STATUS_OPTIONS = [
+  {value:"active",      label:"Active",      color:"#fff", bg:"#16a34a", border:"#15803d"},
+  {value:"maintenance", label:"Maintenance", color:"#fff", bg:"#d97706", border:"#b45309"},
+  {value:"offline",     label:"Offline",     color:"#fff", bg:"#dc2626", border:"#b91c1c"},
+  {value:"deployed",    label:"Deployed",    color:"#fff", bg:"#2563eb", border:"#1d4ed8"},
+  {value:"unknown",     label:"Unknown",     color:"#fff", bg:"#6b7280", border:"#4b5563"},
+];
+const getStatus = function(v){ return STATUS_OPTIONS.find(function(s){return s.value===v;})||STATUS_OPTIONS[4]; };
+
+function genId(){
+  return 'INT-'+Date.now().toString(36).toUpperCase()+'-'+Math.random().toString(36).substring(2,5).toUpperCase();
+}
+
+function dlFile(filename, mime, content){
+  var a = document.createElement("a");
+  a.href = "data:"+mime+";charset=utf-8,"+encodeURIComponent(content);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+function Card({children, style}){
+  var s = Object.assign({background:"#fff",border:"1px solid #e2e6ed",borderRadius:12,padding:20}, style||{});
+  return <div style={s}>{children}</div>;
+}
+
+function SLabel({children}){
+  return <div style={{color:"#6b7280",fontSize:10,marginBottom:8,letterSpacing:"0.12em",textTransform:"uppercase",fontFamily:"JetBrains Mono,monospace",fontWeight:700}}>{children}</div>;
+}
+
+function Modal({title,children,onClose}){
+  useEffect(()=>{
+    var h=function(e){if(e.key==="Escape")onClose();};
+    window.addEventListener("keydown",h);
+    return function(){window.removeEventListener("keydown",h);};
+  },[]);
+  return(
+    <div onClick={onClose} style={{position:"fixed",inset:0,background:"rgba(15,15,30,0.6)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1000,backdropFilter:"blur(4px)",padding:16}}>
+      <div onClick={function(e){e.stopPropagation();}} style={{background:"#fff",border:"1px solid #e2e6ed",borderRadius:16,padding:28,width:"100%",maxWidth:520,maxHeight:"90vh",overflowY:"auto",boxShadow:"0 20px 60px rgba(0,0,0,0.15)"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:22}}>
+          <h2 style={{margin:0,color:"#1a1a2e",fontSize:17,fontWeight:700}}>{title}</h2>
+          <button onClick={onClose} style={{background:"#f3f4f6",border:"none",color:"#6b7280",width:32,height:32,borderRadius:8,cursor:"pointer",fontSize:18,display:"flex",alignItems:"center",justifyContent:"center",fontWeight:700,lineHeight:1}}>x</button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function SBadge({status}){
+  var s=getStatus(status);
+  return <span style={{background:s.bg,color:s.color,borderRadius:5,padding:"3px 9px",fontSize:11,fontFamily:"JetBrains Mono,monospace",fontWeight:700,letterSpacing:"0.05em",textTransform:"uppercase",display:"inline-block"}}>{s.label}</span>;
+}
+
+function CBadge({color,children}){
+  var m={
+    blue:  {bg:"#eff6ff",text:"#2563eb",border:"#bfdbfe"},
+    orange:{bg:"#fff7ed",text:"#c2410c",border:"#fed7aa"},
+    green: {bg:"#f0fdf4",text:"#16a34a",border:"#bbf7d0"},
+    gray:  {bg:"#f9fafb",text:"#4b5563",border:"#e5e7eb"},
+  };
+  var c=m[color]||m.gray;
+  return <span style={{background:c.bg,color:c.text,border:"1px solid "+c.border,borderRadius:5,padding:"3px 9px",fontSize:11,fontFamily:"JetBrains Mono,monospace",fontWeight:600,letterSpacing:"0.04em",textTransform:"uppercase"}}>{children}</span>;
+}
+
+function FInput({label,value,onChange,placeholder,mono}){
+  var [f,setF]=useState(false);
+  return(
+    <div style={{marginBottom:14}}>
+      {label&&<div style={{color:"#374151",fontSize:12,marginBottom:5,fontWeight:600}}>{label}</div>}
+      <input value={value} onChange={function(e){onChange(e.target.value);}} placeholder={placeholder||""}
+        style={{width:"100%",background:"#f9fafb",border:"1.5px solid "+(f?"#2563eb":"#d1d5db"),borderRadius:8,padding:"9px 12px",color:"#1a1a2e",fontFamily:mono?"JetBrains Mono,monospace":"Inter,sans-serif",fontSize:13,outline:"none",boxSizing:"border-box",transition:"border-color 0.15s"}}
+        onFocus={function(){setF(true);}} onBlur={function(){setF(false);}}
+      />
+    </div>
+  );
+}
+
+function FTextarea({label,value,onChange,placeholder,rows}){
+  var [f,setF]=useState(false);
+  rows=rows||3;
+  return(
+    <div style={{marginBottom:14}}>
+      {label&&<div style={{color:"#374151",fontSize:12,marginBottom:5,fontWeight:600}}>{label}</div>}
+      <textarea value={value} onChange={function(e){onChange(e.target.value);}} placeholder={placeholder||""} rows={rows}
+        style={{width:"100%",background:"#f9fafb",border:"1.5px solid "+(f?"#2563eb":"#d1d5db"),borderRadius:8,padding:"9px 12px",color:"#1a1a2e",fontFamily:"Inter,sans-serif",fontSize:13,outline:"none",boxSizing:"border-box",resize:"vertical",transition:"border-color 0.15s"}}
+        onFocus={function(){setF(true);}} onBlur={function(){setF(false);}}
+      />
+    </div>
+  );
+}
+
+function Btn({children,onClick,variant,small,disabled,full}){
+  variant=variant||"primary";
+  var [h,setH]=useState(false);
+  var st={
+    primary:  {bg:"#2563eb",hov:"#1d4ed8",text:"#fff",  border:"none"},
+    secondary:{bg:"#f3f4f6",hov:"#e5e7eb",text:"#374151",border:"1px solid #d1d5db"},
+    danger:   {bg:"#fff",   hov:"#fef2f2",text:"#dc2626",border:"1px solid #fca5a5"},
+    success:  {bg:"#16a34a",hov:"#15803d",text:"#fff",  border:"none"},
+  };
+  var s=st[variant]||st.primary;
+  return(
+    <button onClick={onClick} disabled={disabled}
+      onMouseEnter={function(){setH(true);}} onMouseLeave={function(){setH(false);}}
+      style={{background:(h&&!disabled)?s.hov:s.bg,color:s.text,border:s.border,borderRadius:8,
+        padding:small?"5px 12px":"9px 18px",fontSize:small?12:13,cursor:disabled?"not-allowed":"pointer",
+        fontWeight:600,opacity:disabled?0.45:1,transition:"all 0.15s",
+        width:full?"100%":"auto",display:"inline-flex",alignItems:"center",gap:6,whiteSpace:"nowrap"}}
+    >{children}</button>
+  );
+}
+
+function StatusSelect({value,onChange}){
+  return(
+    <div style={{marginBottom:14}}>
+      <div style={{color:"#374151",fontSize:12,marginBottom:8,fontWeight:600}}>Status</div>
+      <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+        {STATUS_OPTIONS.map(function(s){return(
+          <button key={s.value} onClick={function(){onChange(s.value);}}
+            style={{background:value===s.value?s.bg:"#f3f4f6",color:value===s.value?"#fff":"#6b7280",
+              border:"1.5px solid "+(value===s.value?s.border:"#e5e7eb"),borderRadius:7,padding:"6px 13px",
+              fontSize:12,fontWeight:600,cursor:"pointer",transition:"all 0.15s"}}
+          >{s.label}</button>
+        );})}
+      </div>
+    </div>
+  );
+}
+
+function PhotoThumb({dataUrl,onRemove,size,onClick}){
+  size=size||72;
+  return(
+    <div style={{position:"relative",width:size,height:size,flexShrink:0}}>
+      <img src={dataUrl} alt="photo" onClick={onClick}
+        style={{width:size,height:size,objectFit:"cover",borderRadius:8,border:"1px solid #e2e6ed",display:"block",cursor:onClick?"pointer":"default"}}/>
+      {onRemove&&<button onClick={onRemove}
+        style={{position:"absolute",top:-5,right:-5,width:18,height:18,background:"#dc2626",border:"none",borderRadius:"50%",cursor:"pointer",color:"#fff",fontSize:11,display:"flex",alignItems:"center",justifyContent:"center",fontWeight:700,lineHeight:1}}>x</button>}
+    </div>
+  );
+}
+
+function PhotoUploader({photos,onChange}){
+  photos=photos||[];
+  var ref=useRef();
+  var add=function(e){
+    Array.from(e.target.files).forEach(function(file){
+      var r=new FileReader();
+      r.onload=function(ev){onChange(function(prev){return [...(prev||[]),ev.target.result];});};
+      r.readAsDataURL(file);
+    });
+    e.target.value="";
+  };
+  return(
+    <div style={{marginBottom:14}}>
+      <div style={{color:"#374151",fontSize:12,marginBottom:8,fontWeight:600}}>Photos {photos.length>0&&<span style={{color:"#6b7280",fontWeight:400}}>({photos.length})</span>}</div>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
+        {photos.map(function(p,i){return <PhotoThumb key={i} dataUrl={p} onRemove={function(){onChange(photos.filter(function(_,j){return j!==i;}));}} />;  })}
+        <label style={{width:72,height:72,border:"2px dashed #d1d5db",borderRadius:8,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",cursor:"pointer",color:"#9ca3af",fontSize:22,gap:1,flexShrink:0,background:"#f9fafb"}}>
+          <span>+</span><span style={{fontSize:9,fontWeight:700,letterSpacing:"0.08em"}}>PHOTO</span>
+          <input ref={ref} type="file" accept="image/*" multiple onChange={add} style={{display:"none"}}/>
+        </label>
+      </div>
+    </div>
+  );
+}
+
+function RealQR({value,size}){
+  size=size||150;
+  var [loaded,setLoaded]=useState(false);
+  var [err,setErr]=useState(false);
+  return(
+    <div style={{position:"relative",width:size,height:size,background:"#f3f4f6",borderRadius:8,overflow:"hidden",border:"1px solid #e2e6ed"}}>
+      {!loaded&&!err&&<div style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center",color:"#9ca3af",fontSize:11}}>Loading QR...</div>}
+      {err&&<div style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center",color:"#dc2626",fontSize:10,textAlign:"center",padding:8}}>QR failed - check internet</div>}
+      <img src={QR_API(value,size)} alt={"QR:"+value} onLoad={function(){setLoaded(true);}} onError={function(){setErr(true);}} style={{width:size,height:size,display:loaded?"block":"none"}}/>
+    </div>
+  );
+}
+
+function PrintLabelModal({item,onClose}){
+  var iframeRef=useRef();
+  var doPrint=function(){
+    var loc = item.location ? '<div class="sub">'+item.location+'</div>' : '';
+    var html='<!DOCTYPE html><html><head><title>Label</title>'
+      +'<style>body{margin:12px;font-family:Courier New,monospace;}'
+      +'.label{width:3in;border:2px solid #000;border-radius:6px;padding:12px;display:flex;flex-direction:column;align-items:center;gap:8px;}'
+      +'.hdr{font-size:9px;letter-spacing:0.12em;color:#555;text-transform:uppercase;}'
+      +'.name{font-size:14px;font-weight:bold;text-align:center;}'
+      +'.sub{font-size:11px;text-align:center;color:#555;}'
+      +'.id{font-size:9px;color:#888;letter-spacing:0.05em;}'
+      +'img{width:1.6in;height:1.6in;}'
+      +'@media print{body{margin:0;}}</style></head><body>'
+      +'<div class="label">'
+      +'<div class="hdr">INTERSECTION LABEL</div>'
+      +'<img id="qr" src="'+QR_API(item.id,200)+'"/>'
+      +'<div class="name">'+item.name+'</div>'
+      +loc
+      +'<div class="id">'+item.id+'</div>'
+      +'</div></body></html>';
+    var iframe=iframeRef.current;
+    iframe.srcdoc=html;
+    iframe.onload=function(){
+      var img=iframe.contentDocument.getElementById("qr");
+      var go=function(){iframe.contentWindow.print();};
+      if(img&&!img.complete){img.onload=go;}else{setTimeout(go,300);}
+    };
+  };
+  return(
+    <Modal title="QR Label Preview" onClose={onClose}>
+      <div style={{background:"#f9fafb",borderRadius:10,padding:24,marginBottom:20,display:"flex",flexDirection:"column",alignItems:"center",gap:10,border:"2px dashed #d1d5db"}}>
+        <div style={{fontSize:9,fontFamily:"JetBrains Mono,monospace",color:"#9ca3af",letterSpacing:"0.12em",textTransform:"uppercase",fontWeight:700}}>INTERSECTION LABEL</div>
+        <RealQR value={item.id} size={170}/>
+        <div style={{fontSize:15,fontFamily:"JetBrains Mono,monospace",color:"#1a1a2e",fontWeight:700,textAlign:"center"}}>{item.name}</div>
+        {item.location&&<div style={{fontSize:11,color:"#6b7280",textAlign:"center"}}>{item.location}</div>}
+        <div style={{fontSize:9,fontFamily:"JetBrains Mono,monospace",color:"#9ca3af",letterSpacing:"0.06em"}}>{item.id}</div>
+      </div>
+      <p style={{color:"#6b7280",fontSize:12,marginBottom:18,lineHeight:1.7}}>
+        Scanning this QR code returns the intersection ID. Paste it into the <strong>Look Up</strong> tab to find the linked record instantly.
+      </p>
+      <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}>
+        <Btn variant="secondary" onClick={onClose}>Close</Btn>
+        <Btn onClick={doPrint}>Print Label</Btn>
+      </div>
+      <iframe ref={iframeRef} style={{display:"none"}} title="print-frame"/>
+    </Modal>
+  );
+}
+
+function TabIntersections({intersections,setIntersections,records}){
+  var [name,setName]=useState("");
+  var [loc,setLoc]=useState("");
+  var [printTarget,setPrintTarget]=useState(null);
+  var [search,setSearch]=useState("");
+
+  var create=function(){
+    if(!name.trim())return;
+    setIntersections(function(prev){return [{id:genId(),name:name.trim(),location:loc.trim(),createdAt:new Date().toISOString()},...prev];});
+    setName(""); setLoc("");
+  };
+  var del=function(id){
+    if(!window.confirm("Delete this intersection?"))return;
+    setIntersections(function(prev){return prev.filter(function(i){return i.id!==id;});});
+  };
+  var linkedCount=function(id){return records.filter(function(r){return r.intersectionId===id;}).length;};
+  var filtered=intersections.filter(function(i){return !search||i.name.toLowerCase().includes(search.toLowerCase())||i.id.toLowerCase().includes(search.toLowerCase());});
+
+  return(
+    <div>
+      <Card style={{marginBottom:16}}>
+        <SLabel>New Intersection</SLabel>
+        <FInput label="Intersection Name" value={name} onChange={setName} placeholder="e.g. Main St and 5th Ave"/>
+        <FInput label="Location / Notes" value={loc} onChange={setLoc} placeholder="e.g. NE corner, cabinet A"/>
+        <Btn onClick={create} disabled={!name.trim()}>+ Generate ID and QR Label</Btn>
+      </Card>
+
+      {intersections.length>3&&<div style={{marginBottom:12}}><FInput value={search} onChange={setSearch} placeholder="Search intersections..."/></div>}
+
+      {filtered.length===0
+        ?<div style={{textAlign:"center",color:"#9ca3af",padding:"40px 0",fontSize:14}}>{intersections.length===0?"No intersections yet. Create one above.":"No results."}</div>
+        :<div style={{display:"flex",flexDirection:"column",gap:8}}>
+          {filtered.map(function(item){return(
+            <Card key={item.id} style={{display:"flex",alignItems:"center",gap:12,padding:"14px 16px"}}>
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{color:"#1a1a2e",fontWeight:600,fontSize:14,marginBottom:2}}>{item.name}</div>
+                {item.location&&<div style={{color:"#6b7280",fontSize:12,marginBottom:2}}>{item.location}</div>}
+                <div style={{color:"#9ca3af",fontSize:10,fontFamily:"JetBrains Mono,monospace"}}>{item.id}</div>
+              </div>
+              <div style={{display:"flex",flexDirection:"column",alignItems:"flex-end",gap:6}}>
+                <span style={{background:linkedCount(item.id)>0?"#f0fdf4":"#f9fafb",color:linkedCount(item.id)>0?"#16a34a":"#9ca3af",border:"1px solid "+(linkedCount(item.id)>0?"#bbf7d0":"#e5e7eb"),borderRadius:5,padding:"2px 8px",fontSize:11,fontWeight:600}}>
+                  {linkedCount(item.id)} linked
+                </span>
+                <div style={{display:"flex",gap:6}}>
+                  <Btn small variant="secondary" onClick={function(){setPrintTarget(item);}}>QR Label</Btn>
+                  <Btn small variant="danger" onClick={function(){del(item.id);}}>Delete</Btn>
+                </div>
+              </div>
+            </Card>
+          );})}
+        </div>
+      }
+      {printTarget&&<PrintLabelModal item={printTarget} onClose={function(){setPrintTarget(null);}}/>}
+    </div>
+  );
+}
+
+function TabLink({records,setRecords,intersections}){
+  var [intId,setIntId]=useState("");
+  var [serial,setSerial]=useState("");
+  var [tag,setTag]=useState("");
+  var [notes,setNotes]=useState("");
+  var [status,setStatus]=useState("active");
+  var [photos,setPhotos]=useState([]);
+  var [editTarget,setEditTarget]=useState(null);
+  var [flash,setFlash]=useState(null);
+
+  var getName=function(id){var f=intersections.find(function(i){return i.id===id;});return f?f.name:id||"Unknown";};
+  var reset=function(){setIntId("");setSerial("");setTag("");setNotes("");setStatus("active");setPhotos([]);setEditTarget(null);};
+
+  var save=function(){
+    if(!intId.trim()&&!serial.trim()&&!tag.trim())return;
+    var rec={id:editTarget?editTarget.id:"REC-"+Date.now(),intersectionId:intId.trim(),serialNumber:serial.trim(),assetTag:tag.trim(),notes:notes.trim(),status:status,photos:photos,createdAt:editTarget?editTarget.createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+    if(editTarget){setRecords(function(prev){return prev.map(function(r){return r.id===editTarget.id?rec:r;});});setFlash("updated");}
+    else{setRecords(function(prev){return [rec,...prev];});setFlash("saved");}
+    reset();
+    setTimeout(function(){setFlash(null);},2500);
+  };
+
+  var startEdit=function(r){setEditTarget(r);setIntId(r.intersectionId||"");setSerial(r.serialNumber||"");setTag(r.assetTag||"");setNotes(r.notes||"");setStatus(r.status||"active");setPhotos(r.photos||[]);window.scrollTo({top:0,behavior:"smooth"});};
+  var del=function(id){if(!window.confirm("Delete this record?"))return;setRecords(function(prev){return prev.filter(function(r){return r.id!==id;});});};
+
+  return(
+    <div>
+      <Card style={{marginBottom:16}}>
+        <SLabel>{editTarget?"Edit Record":"Link New Record"}</SLabel>
+
+        <div style={{marginBottom:14}}>
+          <div style={{color:"#374151",fontSize:12,marginBottom:5,fontWeight:600}}>Intersection</div>
+          <select value={intId} onChange={function(e){setIntId(e.target.value);}}
+            style={{width:"100%",background:"#f9fafb",border:"1.5px solid #d1d5db",borderRadius:8,padding:"9px 12px",color:intId?"#1a1a2e":"#9ca3af",fontSize:13,outline:"none",boxSizing:"border-box",marginBottom:6}}>
+            <option value="">Select intersection</option>
+            {intersections.map(function(i){return <option key={i.id} value={i.id}>{i.name}</option>;})}
+          </select>
+          <input value={intId} onChange={function(e){setIntId(e.target.value);}} placeholder="Or scan / paste intersection QR code ID"
+            style={{width:"100%",background:"#f9fafb",border:"1.5px solid #e5e7eb",borderRadius:8,padding:"9px 12px",color:"#1a1a2e",fontFamily:"JetBrains Mono,monospace",fontSize:12,outline:"none",boxSizing:"border-box"}}/>
+        </div>
+
+        <FInput label="Device Serial Number" value={serial} onChange={setSerial} placeholder="Scan barcode or type serial #" mono={true}/>
+        <FInput label="Asset Tag" value={tag} onChange={setTag} placeholder="Scan barcode or type asset tag" mono={true}/>
+        <StatusSelect value={status} onChange={setStatus}/>
+        <FTextarea label="Notes" value={notes} onChange={setNotes} placeholder="e.g. Cohda MK5, cabinet slot 2..."/>
+        <PhotoUploader photos={photos} onChange={setPhotos}/>
+
+        <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}>
+          <Btn onClick={save} disabled={!intId&&!serial&&!tag}>{editTarget?"Save Changes":"Link Record"}</Btn>
+          {editTarget&&<Btn variant="secondary" onClick={reset}>Cancel</Btn>}
+          {flash&&<span style={{color:"#16a34a",fontSize:13,fontWeight:600}}>Record {flash}!</span>}
+        </div>
+      </Card>
+
+      {records.length>0&&(
+        <div>
+          <div style={{color:"#9ca3af",fontSize:11,marginBottom:10,fontWeight:600,textTransform:"uppercase",letterSpacing:"0.08em"}}>{records.length} Record{records.length!==1?"s":""}</div>
+          <div style={{display:"flex",flexDirection:"column",gap:8}}>
+            {records.map(function(r){return(
+              <Card key={r.id} style={{padding:"13px 15px"}}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:10}}>
+                  <div style={{flex:1,minWidth:0}}>
+                    <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:8,alignItems:"center"}}>
+                      <SBadge status={r.status||"unknown"}/>
+                      {r.intersectionId&&<CBadge color="blue">{getName(r.intersectionId)}</CBadge>}
+                    </div>
+                    {r.serialNumber&&<div style={{color:"#374151",fontSize:12,fontFamily:"JetBrains Mono,monospace",marginBottom:3}}>S/N: {r.serialNumber}</div>}
+                    {r.assetTag&&<div style={{color:"#374151",fontSize:12,fontFamily:"JetBrains Mono,monospace",marginBottom:3}}>TAG: {r.assetTag}</div>}
+                    {r.notes&&<div style={{color:"#6b7280",fontSize:12,marginTop:4}}>{r.notes}</div>}
+                    {r.photos&&r.photos.length>0&&<div style={{display:"flex",gap:4,marginTop:8,flexWrap:"wrap"}}>{r.photos.map(function(p,i){return <PhotoThumb key={i} dataUrl={p} size={48} onClick={function(){window.open(p,"_blank");}} />;})}</div>}
+                  </div>
+                  <div style={{display:"flex",gap:6,flexShrink:0}}>
+                    <Btn small variant="secondary" onClick={function(){startEdit(r);}}>Edit</Btn>
+                    <Btn small variant="danger" onClick={function(){del(r.id);}}>Delete</Btn>
+                  </div>
+                </div>
+              </Card>
+            );})}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TabLookup({records,setRecords,intersections}){
+  var [query,setQuery]=useState("");
+  var [results,setResults]=useState([]);
+  var [searched,setSearched]=useState(false);
+  var [editingId,setEditingId]=useState(null);
+  var [editF,setEditF]=useState({});
+  var [editPhotos,setEditPhotos]=useState([]);
+  var inputRef=useRef();
+
+  useEffect(function(){if(inputRef.current)inputRef.current.focus();},[]);
+  var getName=function(id){var f=intersections.find(function(i){return i.id===id;});return f?f.name:id||"Unknown";};
+
+  var search=function(){
+    if(!query.trim())return;
+    var q=query.trim().toLowerCase();
+    setResults(records.filter(function(r){return (r.intersectionId&&r.intersectionId.toLowerCase().includes(q))||(r.serialNumber&&r.serialNumber.toLowerCase().includes(q))||(r.assetTag&&r.assetTag.toLowerCase().includes(q))||(r.notes&&r.notes.toLowerCase().includes(q));}));
+    setSearched(true);setEditingId(null);
+  };
+
+  var startEdit=function(r){setEditingId(r.id);setEditF({intersectionId:r.intersectionId||"",serialNumber:r.serialNumber||"",assetTag:r.assetTag||"",notes:r.notes||"",status:r.status||"active"});setEditPhotos(r.photos||[]);};
+  var saveEdit=function(r){
+    var u=Object.assign({},r,editF,{photos:editPhotos,updatedAt:new Date().toISOString()});
+    setRecords(function(prev){return prev.map(function(rec){return rec.id===r.id?u:rec;});});
+    setResults(function(prev){return prev.map(function(rec){return rec.id===r.id?u:rec;});});
+    setEditingId(null);
+  };
+  var del=function(id){if(!window.confirm("Delete this record?"))return;setRecords(function(prev){return prev.filter(function(r){return r.id!==id;});});setResults(function(prev){return prev.filter(function(r){return r.id!==id;});});};
+
+  return(
+    <div>
+      <Card style={{marginBottom:16}}>
+        <SLabel>Search / Scan</SLabel>
+        <div style={{display:"flex",gap:8}}>
+          <input ref={inputRef} value={query} onChange={function(e){setQuery(e.target.value);}} onKeyDown={function(e){if(e.key==="Enter")search();}}
+            placeholder="Scan any barcode or type a serial #, asset tag, or intersection ID..."
+            style={{flex:1,background:"#f9fafb",border:"1.5px solid #d1d5db",borderRadius:8,padding:"9px 12px",color:"#1a1a2e",fontFamily:"JetBrains Mono,monospace",fontSize:13,outline:"none"}}
+            onFocus={function(e){e.target.style.borderColor="#2563eb";}} onBlur={function(e){e.target.style.borderColor="#d1d5db";}}
+          />
+          <Btn onClick={search}>Search</Btn>
+        </div>
+        <div style={{color:"#9ca3af",fontSize:11,marginTop:8}}>Searches intersection ID, serial number, asset tag, and notes</div>
+      </Card>
+
+      {searched&&results.length===0&&(
+        <Card style={{textAlign:"center",color:"#dc2626",padding:24}}>No records found for "{query}"</Card>
+      )}
+
+      <div style={{display:"flex",flexDirection:"column",gap:12}}>
+        {results.map(function(r){return(
+          <Card key={r.id}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+              <span style={{background:"#f0fdf4",color:"#16a34a",border:"1px solid #bbf7d0",borderRadius:5,padding:"2px 9px",fontSize:11,fontWeight:700}}>MATCH</span>
+              {editingId!==r.id&&<div style={{display:"flex",gap:8}}><Btn small variant="secondary" onClick={function(){startEdit(r);}}>Edit</Btn><Btn small variant="danger" onClick={function(){del(r.id);}}>Delete</Btn></div>}
+            </div>
+
+            {editingId===r.id?(
+              <div>
+                <div style={{marginBottom:12}}>
+                  <div style={{color:"#374151",fontSize:12,marginBottom:5,fontWeight:600}}>Intersection</div>
+                  <select value={editF.intersectionId} onChange={function(e){setEditF(function(f){return Object.assign({},f,{intersectionId:e.target.value});});}}
+                    style={{width:"100%",background:"#f9fafb",border:"1.5px solid #d1d5db",borderRadius:8,padding:"9px 12px",color:"#1a1a2e",fontSize:13,outline:"none",boxSizing:"border-box"}}>
+                    <option value="">none</option>
+                    {intersections.map(function(i){return <option key={i.id} value={i.id}>{i.name}</option>;})}
+                  </select>
+                </div>
+                <FInput label="Serial Number" value={editF.serialNumber} onChange={function(v){setEditF(function(f){return Object.assign({},f,{serialNumber:v});});}} mono={true}/>
+                <FInput label="Asset Tag" value={editF.assetTag} onChange={function(v){setEditF(function(f){return Object.assign({},f,{assetTag:v});});}} mono={true}/>
+                <StatusSelect value={editF.status} onChange={function(v){setEditF(function(f){return Object.assign({},f,{status:v});});}}/>
+                <FTextarea label="Notes" value={editF.notes} onChange={function(v){setEditF(function(f){return Object.assign({},f,{notes:v});});}}/>
+                <PhotoUploader photos={editPhotos} onChange={setEditPhotos}/>
+                <div style={{display:"flex",gap:10}}><Btn variant="success" onClick={function(){saveEdit(r);}}>Save</Btn><Btn variant="secondary" onClick={function(){setEditingId(null);}}>Cancel</Btn></div>
+              </div>
+            ):(
+              <div style={{display:"grid",gap:10}}>
+                <div><SBadge status={r.status||"unknown"}/></div>
+                <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
+                  <CBadge color="blue">Intersection</CBadge>
+                  <span style={{color:"#1a1a2e",fontFamily:"JetBrains Mono,monospace",fontSize:13,fontWeight:600}}>{getName(r.intersectionId)}</span>
+                  {r.intersectionId&&<span style={{color:"#9ca3af",fontSize:11,fontFamily:"JetBrains Mono,monospace"}}>({r.intersectionId})</span>}
+                </div>
+                {r.serialNumber&&<div style={{display:"flex",gap:8,alignItems:"center"}}><CBadge color="orange">Serial #</CBadge><span style={{color:"#1a1a2e",fontFamily:"JetBrains Mono,monospace",fontSize:13}}>{r.serialNumber}</span></div>}
+                {r.assetTag&&<div style={{display:"flex",gap:8,alignItems:"center"}}><CBadge color="green">Asset Tag</CBadge><span style={{color:"#1a1a2e",fontFamily:"JetBrains Mono,monospace",fontSize:13}}>{r.assetTag}</span></div>}
+                {r.notes&&<div style={{display:"flex",gap:8,alignItems:"flex-start"}}><CBadge color="gray">Notes</CBadge><span style={{color:"#4b5563",fontSize:13}}>{r.notes}</span></div>}
+                {r.photos&&r.photos.length>0&&(
+                  <div>
+                    <div style={{color:"#6b7280",fontSize:11,marginBottom:6,fontWeight:600}}>PHOTOS</div>
+                    <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>{r.photos.map(function(p,i){return <img key={i} src={p} alt="" onClick={function(){window.open(p,"_blank");}} style={{width:80,height:80,objectFit:"cover",borderRadius:8,border:"1px solid #e2e6ed",cursor:"pointer"}}/>;})}</div>
+                  </div>
+                )}
+                <div style={{borderTop:"1px solid #f3f4f6",paddingTop:10,color:"#9ca3af",fontSize:11}}>
+                  Created {new Date(r.createdAt).toLocaleDateString()} - Updated {new Date(r.updatedAt).toLocaleDateString()}
+                </div>
+              </div>
+            )}
+          </Card>
+        );})}
+      </div>
+    </div>
+  );
+}
+
+function TabExport({records,intersections,setRecords,setIntersections}){
+  var getName=function(id){var f=intersections.find(function(i){return i.id===id;});return f?f.name:"";};
+
+  var exportCSV=function(){
+    var headers=["Record ID","Intersection ID","Intersection Name","Serial Number","Asset Tag","Status","Notes","Photo Count","Created","Updated"];
+    var rows=records.map(function(r){return [r.id,r.intersectionId||"",getName(r.intersectionId),r.serialNumber||"",r.assetTag||"",r.status||"unknown",r.notes||"",(r.photos||[]).length,new Date(r.createdAt).toLocaleString(),new Date(r.updatedAt).toLocaleString()];});
+    var csv=[headers].concat(rows).map(function(row){return row.map(function(v){return '"'+String(v).replace(/"/g,'""')+'"';}).join(",");}).join("\n");
+    dlFile("asset-records-"+new Date().toISOString().slice(0,10)+".csv","text/csv",csv);
+  };
+
+  var exportJSON=function(){
+    dlFile("asset-backup-"+new Date().toISOString().slice(0,10)+".json","application/json",JSON.stringify({intersections:intersections,records:records},null,2));
+  };
+
+  var importJSON=function(e){
+    var file=e.target.files[0];if(!file)return;
+    var reader=new FileReader();
+    reader.onload=function(ev){
+      try{
+        var data=JSON.parse(ev.target.result);
+        if(data.records){
+          if(window.confirm("Import "+data.records.length+" records and "+(data.intersections?data.intersections.length:0)+" intersections? This will REPLACE current data.")){
+            setRecords(data.records);
+            if(data.intersections)setIntersections(data.intersections);
+          }
+        }
+      }catch(ex){alert("Invalid JSON backup file.");}
+    };
+    reader.readAsText(file);e.target.value="";
+  };
+
+  var statusCounts=STATUS_OPTIONS.map(function(s){return Object.assign({},s,{count:records.filter(function(r){return (r.status||"unknown")===s.value;}).length});}).filter(function(s){return s.count>0;});
+
+  return(
+    <div style={{display:"flex",flexDirection:"column",gap:14}}>
+      {records.length>0&&(
+        <Card>
+          <SLabel>Summary</SLabel>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(110px,1fr))",gap:12}}>
+            <div style={{textAlign:"center",background:"#f9fafb",borderRadius:8,padding:"12px 8px"}}>
+              <div style={{color:"#1a1a2e",fontSize:26,fontWeight:700,fontFamily:"JetBrains Mono,monospace"}}>{records.length}</div>
+              <div style={{color:"#6b7280",fontSize:10,fontWeight:600,letterSpacing:"0.08em"}}>RECORDS</div>
+            </div>
+            <div style={{textAlign:"center",background:"#f9fafb",borderRadius:8,padding:"12px 8px"}}>
+              <div style={{color:"#2563eb",fontSize:26,fontWeight:700,fontFamily:"JetBrains Mono,monospace"}}>{intersections.length}</div>
+              <div style={{color:"#6b7280",fontSize:10,fontWeight:600,letterSpacing:"0.08em"}}>INTERSECTIONS</div>
+            </div>
+            {statusCounts.map(function(s){return(
+              <div key={s.value} style={{textAlign:"center",background:"#f9fafb",borderRadius:8,padding:"12px 8px"}}>
+                <div style={{color:s.bg,fontSize:26,fontWeight:700,fontFamily:"JetBrains Mono,monospace"}}>{s.count}</div>
+                <div style={{color:"#6b7280",fontSize:10,fontWeight:600,letterSpacing:"0.08em"}}>{s.label.toUpperCase()}</div>
+              </div>
+            );})}
+          </div>
+        </Card>
+      )}
+
+      <Card>
+        <SLabel>Export Data</SLabel>
+        <p style={{color:"#6b7280",fontSize:13,marginBottom:14}}>Download your data for Excel or as a full backup.</p>
+        <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
+          <Btn onClick={exportCSV} disabled={records.length===0}>Export CSV (Excel)</Btn>
+          <Btn variant="secondary" onClick={exportJSON} disabled={records.length===0}>Export JSON Backup</Btn>
+        </div>
+      </Card>
+
+      <Card>
+        <SLabel>Import Backup</SLabel>
+        <p style={{color:"#6b7280",fontSize:13,marginBottom:14}}>Restore from a previously exported JSON backup. This replaces all current data.</p>
+        <label style={{display:"inline-flex",alignItems:"center",gap:8,background:"#f3f4f6",border:"1px solid #d1d5db",borderRadius:8,padding:"9px 18px",color:"#374151",cursor:"pointer",fontWeight:600,fontSize:13}}>
+          Import JSON Backup
+          <input type="file" accept=".json" onChange={importJSON} style={{display:"none"}}/>
+        </label>
+      </Card>
+    </div>
+  );
+}
+
+function App(){
+  var [tab,setTab]=useState("intersections");
+  var [records,setRecords]=useState(function(){try{return JSON.parse(localStorage.getItem(STORAGE_KEY))||[];}catch(e){return [];}});
+  var [intersections,setIntersections]=useState(function(){try{return JSON.parse(localStorage.getItem(INTERSECTIONS_KEY))||[];}catch(e){return [];}});
+
+  useEffect(function(){localStorage.setItem(STORAGE_KEY,JSON.stringify(records));},[records]);
+  useEffect(function(){localStorage.setItem(INTERSECTIONS_KEY,JSON.stringify(intersections));},[intersections]);
+
+  var tabs=[
+    {id:"intersections",label:"Intersections",count:intersections.length},
+    {id:"link",label:"Link Records",count:null},
+    {id:"lookup",label:"Look Up",count:null},
+    {id:"export",label:"Export",count:records.length||null},
+  ];
+
+  return(
+    <div style={{minHeight:"100vh",background:"#f0f2f5"}}>
+      <div style={{background:"#fff",borderBottom:"1px solid #e2e6ed",padding:"14px 24px",display:"flex",alignItems:"center",gap:14,boxShadow:"0 1px 3px rgba(0,0,0,0.06)"}}>
+        <div style={{width:38,height:38,background:"linear-gradient(135deg,#2563eb,#7c3aed)",borderRadius:10,display:"flex",alignItems:"center",justifyContent:"center",fontSize:20,flexShrink:0}}>&#9638;</div>
+        <div>
+          <div style={{fontWeight:700,fontSize:16,color:"#1a1a2e"}}>Asset Tracker</div>
+          <div style={{color:"#9ca3af",fontSize:11,fontFamily:"JetBrains Mono,monospace",letterSpacing:"0.06em"}}>BARCODE · QR · LINK SYSTEM</div>
+        </div>
+        <div style={{marginLeft:"auto",display:"flex",gap:20}}>
+          {[{label:"Records",value:records.length,color:"#16a34a"},{label:"Sites",value:intersections.length,color:"#2563eb"}].map(function(s){return(
+            <div key={s.label} style={{textAlign:"right"}}>
+              <div style={{color:s.color,fontFamily:"JetBrains Mono,monospace",fontSize:22,fontWeight:700,lineHeight:1}}>{s.value}</div>
+              <div style={{color:"#9ca3af",fontSize:10,fontWeight:600,letterSpacing:"0.06em"}}>{s.label.toUpperCase()}</div>
+            </div>
+          );})}
+        </div>
+      </div>
+
+      <div style={{background:"#fff",borderBottom:"1px solid #e2e6ed",padding:"0 20px",display:"flex",overflowX:"auto"}}>
+        {tabs.map(function(t){return(
+          <button key={t.id} onClick={function(){setTab(t.id);}}
+            style={{background:"none",border:"none",padding:"12px 16px",color:tab===t.id?"#2563eb":"#6b7280",fontWeight:tab===t.id?700:500,fontSize:13,cursor:"pointer",borderBottom:tab===t.id?"2.5px solid #2563eb":"2.5px solid transparent",transition:"all 0.15s",whiteSpace:"nowrap",display:"flex",alignItems:"center",gap:7}}>
+            {t.label}
+            {t.count!=null&&t.count>0&&(
+              <span style={{background:tab===t.id?"#eff6ff":"#f3f4f6",color:tab===t.id?"#2563eb":"#9ca3af",borderRadius:5,padding:"1px 7px",fontSize:11,fontWeight:700}}>{t.count}</span>
+            )}
+          </button>
+        );})}
+      </div>
+
+      <div style={{maxWidth:700,margin:"0 auto",padding:"20px 16px 60px"}}>
+        {tab==="intersections"&&<TabIntersections intersections={intersections} setIntersections={setIntersections} records={records}/>}
+        {tab==="link"&&<TabLink records={records} setRecords={setRecords} intersections={intersections}/>}
+        {tab==="lookup"&&<TabLookup records={records} setRecords={setRecords} intersections={intersections}/>}
+        {tab==="export"&&<TabExport records={records} intersections={intersections} setRecords={setRecords} setIntersections={setIntersections}/>}
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
